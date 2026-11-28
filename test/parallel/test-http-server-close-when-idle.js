@@ -33,7 +33,7 @@ function failUnlessClosedNow(server, message) {
 
   server.listen(0, common.mustCall(() => {
     http.get({ port: server.address().port }, common.mustCall((res) => {
-      assert.strictEqual(res.headers.connection, 'close');
+      assert.strictEqual(res.headers.connection, 'keep-alive');
       res.resume();
     }));
   }));
@@ -52,7 +52,7 @@ function failUnlessClosedNow(server, message) {
 
   server.listen(0, common.mustCall(() => {
     http.get({ port: server.address().port }, common.mustCall((res) => {
-      assert.strictEqual(res.headers.connection, 'close');
+      assert.strictEqual(res.headers.connection, 'keep-alive');
       res.resume();
     }));
   }));
@@ -100,6 +100,32 @@ function failUnlessClosedNow(server, message) {
       let body = '';
       res.on('data', (chunk) => body += chunk);
       res.on('end', common.mustCall(() => assert.strictEqual(body, 'ok')));
+    }));
+  }));
+}
+
+// Pipelined requests queued at `close()` are still answered.
+{
+  const server = http.createServer({ keepAliveTimeout: 0 }, common.mustCall((req, res) => {
+    if (req.url === '/1') server.close();
+    res.end(req.url);
+    if (req.url === '/3') {
+      failUnlessClosedNow(server, 'connection with pipelined requests stayed open');
+    }
+  }, 3));
+
+  server.listen(0, common.mustCall(() => {
+    const socket = net.connect(server.address().port, common.mustCall(() => {
+      let data = '';
+      for (const url of ['/1', '/2', '/3']) {
+        socket.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+      }
+      socket.setEncoding('latin1');
+      socket.on('data', (chunk) => data += chunk);
+      socket.on('end', common.mustCall(() => {
+        assert.strictEqual(data.split('HTTP/1.1 200 OK').length - 1, 3);
+        socket.end();
+      }));
     }));
   }));
 }
