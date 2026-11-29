@@ -129,3 +129,43 @@ function failUnlessClosedNow(server, message) {
     }));
   }));
 }
+
+// Requests pipelined after the first response to finish after `close()` are
+// not answered.
+{
+  let answered = 0;
+  const server = http.createServer({ keepAliveTimeout: 0 }, (req, res) => {
+    if (req.url === '/1') {
+      server.close();
+      res.end(req.url);
+    } else {
+      // Keep these queued while the later requests arrive.
+      setTimeout(() => res.end(req.url), common.platformTimeout(100));
+    }
+  });
+  failUnlessClosedNow(server, 'connection of a client that keeps pipelining stayed open');
+
+  server.listen(0, common.mustCall(() => {
+    const socket = net.connect(server.address().port, common.mustCall(() => {
+      for (const url of ['/1', '/2', '/3']) {
+        socket.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+      }
+    }));
+    socket.on('error', () => {});  // Writes racing the close may fail.
+    socket.setEncoding('latin1');
+    let data = '';
+    socket.on('data', (chunk) => {
+      data += chunk;
+      const count = data.split('HTTP/1.1 200 OK').length - 1;
+      if (answered === 0 && count > 0) {
+        for (const url of ['/4', '/5', '/6']) {
+          socket.write(`GET ${url} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+        }
+      }
+      answered = count;
+    });
+    socket.on('close', common.mustCall(() => {
+      assert.strictEqual(answered, 3);
+    }));
+  }));
+}
